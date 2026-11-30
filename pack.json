@@ -1,0 +1,19 @@
+{
+  "schemaVersion": 1,
+  "id": "release",
+  "title": "产品发布与交付流程",
+  "repository": {
+    "url": "https://github.com/BFTools3666/bifang-skills-for-release",
+    "branch": "main"
+  },
+  "capabilities": [
+    {
+      "id": "release.workflow",
+      "title": "候选发布、正式发布与交付",
+      "phase": "deliver",
+      "skill": ".agents/skills/bifang-release-workflow/SKILL.md",
+      "keywords": ["发布流程", "源码发布", "beta", "release", "ship", "双语更新日志", "制品交付"],
+      "requires": ["git.release", "version.project", "workflow.forms", "workflow.stages"]
+    }
+  ]
+}
