@@ -118,10 +118,16 @@ export function createReleaseWorkflow(host) {
     const versionPrefix = member ? member.id + '/v' : 'v';
     const betaPrefix = versionPrefix + choice.version + '-beta.';
     const prefix = choice.channel === 'beta' ? betaPrefix : versionPrefix + choice.version + '-';
-    const tag = prefix + choice.date.replaceAll('-', '');
+    const tag = choice.tag ?? (prefix + choice.date.replaceAll('-', ''));
+    const channelRef = choice.targetBranch ?? (member ? member.id + '/' + choice.channel : choice.channel);
+    driver.checkRefFormat('refs/heads/' + channelRef);
+    driver.checkRefFormat('refs/tags/' + tag);
+    if (choice.after.action === 'push') {
+      driver.assertPushAllowed(choice.after.remote, channelRef);
+    }
     const shipping = await shippingRoute(catalog, root, { ...state, driver }, choice);
     const position = driver.inspect(choice.branch, tag);
-    const alreadyUsed = choice.channel === 'release'
+    const alreadyUsed = choice.channel === 'release' && !choice.tag
       ? driver.versionTags(choice.version, versionPrefix).filter(name => name !== tag && !name.startsWith(betaPrefix)) : [];
     if (alreadyUsed.length) throw new Error('该版本已有发布标签：' + alreadyUsed.join('、'));
 
@@ -134,7 +140,8 @@ export function createReleaseWorkflow(host) {
     parseDocumentBytes(notesBytes);
     const body = { schemaVersion: 1, version: choice.version, date: choice.date, branch: choice.branch,
       channel: choice.channel, tag, selectionSha256: layer.sha256, notesSha256: sha256(notesBytes),
-      gates: choice.gates, after: choice.after, ...(member ? { project: member.id, channelRef: member.id + '/' + choice.channel } : {}),
+      gates: choice.gates, after: choice.after,
+      ...(member ? { project: member.id, channelRef } : choice.targetBranch ? { channelRef } : {}),
       ...(framework.libraries.length ? { framework: framework.libraries } : {}) };
     const saved = context.before ? JSON.parse(context.before.toString('utf8')) : null;
     const resuming = saved && position.parent === saved.sourceHead &&
@@ -176,8 +183,7 @@ export function createReleaseWorkflow(host) {
     const release = readJson(ordinaryPath(root, contextPath));
     if (!releaseStages.includes(release.channel)) throw new Error('发布上下文需要 beta 或 release 阶段');
     const state = releaseProject(catalog, root);
-    if (state.member && (release.project !== state.member.id || release.channelRef !== state.member.id + '/' + release.channel ||
-        !release.tag?.startsWith(state.member.id + '/v'))) {
+    if (state.member && (release.project !== state.member.id || !release.channelRef || !release.tag)) {
       throw new Error('发布上下文与 Workspace 子项目不匹配');
     }
     const framework = projectFramework(root);
@@ -187,7 +193,8 @@ export function createReleaseWorkflow(host) {
     const driver = await releaseGit(state, root, release.channel);
     const routes = await shippingRoute(catalog, root, { ...state, driver }, release);
     const { layer, plan } = state;
-    const checkoutChannel = state.member ? release.channelRef : release.channel;
+    const checkoutChannel = release.channelRef ?? (state.member ? state.member.id + '/' + release.channel : release.channel);
+    if (routes?.action === 'push') driver.assertPushAllowed(routes.remote, checkoutChannel);
     const inspectSource = () => driver.inspectShip(release.branch, checkoutChannel, release.tag);
     const position = inspectSource();
     if (!routes || position.tagged !== position.head || position.parent !== release.sourceHead ||
