@@ -22,4 +22,4 @@ description: 内置发布流程能力，由开发人员调用并联动发布动�
 
 多人轮流发布同一渠道时，下一位发布者使用的主分支须包含上次渠道提交。如果远端主分支尚未包含它，先通过保留提交历史的 PR 合入该渠道，再更新本地主分支并预览发布。
 
-Harness 按已选能力加载 [发布与交付编排](scripts/release-workflow.mjs)、[发布请求](scripts/release-forms.mjs) 和 [双语更新日志](scripts/release-notes.mjs)。
+Harness 按已选能力加载 [发布与交付编排](scripts/release-workflow.mjs)、[发布请求](scripts/release-forms.mjs)、[双语更新日志](scripts/release-notes.mjs) 和 [工程记录归档](scripts/release-records.mjs)。归档由本能力生成，Harness 只提供路径校验、SHA-256 与 Workspace 读取。

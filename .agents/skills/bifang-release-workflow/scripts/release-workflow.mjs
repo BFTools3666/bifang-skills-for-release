@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { loadDocument, parseDocumentBytes, validateDocument } from './release-notes.mjs';
+import { createReleaseRecordArchive } from './release-records.mjs';
 
 const notesPath = 'release-notes.json';
 const contextPath = '.harness/release-context.json';
@@ -101,8 +102,9 @@ export function createReleaseWorkflow(host) {
     digest, jsonBytes, ordinaryPath, projectRoot, readJson, sha256,
     readLayer, releaseProject, releaseGit, projectFramework, verifyFramework, projectChecks, readProjectVersion,
     readReleaseRequest, readNextVersion, planVersionEdits, releaseStages, releaseGateConfiguration, releaseGateResults,
-    testProjectUnits, resolvePackageRoute, applyPackage, createReleaseRecordArchive,
+    testProjectUnits, resolvePackageRoute, applyPackage, parentWorkspace,
   } = host;
+  const archiveRecords = input => createReleaseRecordArchive(input, { ordinaryPath, sha256, parentWorkspace });
 
   async function shippingRoute(catalog, root, state, { after, version, channel }) {
     if (after.action === 'none') return null;
@@ -118,7 +120,7 @@ export function createReleaseWorkflow(host) {
   }
 
   async function prepareRelease({ catalog, values }) {
-    if (typeof createReleaseRecordArchive !== 'function') throw new Error('请更新 Harness 以生成发布工程记录归档');
+    if (typeof parentWorkspace !== 'function') throw new Error('请更新 Harness 以生成发布工程记录归档');
     const root = projectRoot(values.root);
     const state = releaseProject(catalog, root);
     if (typeof readNextVersion !== 'function' || typeof planVersionEdits !== 'function') {
@@ -196,7 +198,7 @@ export function createReleaseWorkflow(host) {
     if ((retry && !resuming) || (position.tagged && (!resuming || position.tagged !== position.head))) {
       throw new Error('同名标签或发布提交已存在且与本次发布不匹配');
     }
-    const { bytes, ...recordsArchive } = createReleaseRecordArchive({ root, state, driver, sourceHead, release: body,
+    const { bytes, ...recordsArchive } = archiveRecords({ root, state, sourceHead, release: body,
       workspaceHead: resuming ? saved.recordsArchive.workspaceHead : undefined });
     const archive = optionalFile(root, recordsArchive.path, ordinaryPath);
     const paths = [contextPath, notesPath, recordsArchive.path].map(file => projectPath(member, file)).concat(versionFiles.map(item => item.path));
@@ -229,7 +231,7 @@ export function createReleaseWorkflow(host) {
         throw new Error('源码或工程层在发布准备后发生变化');
       }
       if (!resuming && Object.hasOwn(recordsArchive, 'workspaceHead')) {
-        const latest = createReleaseRecordArchive({ root, state, driver, sourceHead, release: body });
+        const latest = archiveRecords({ root, state, sourceHead, release: body });
         if (latest.workspaceHead !== recordsArchive.workspaceHead || latest.sha256 !== recordsArchive.sha256) {
           throw new Error('Workspace 工程记录在发布准备后发生变化，请重新预览');
         }
@@ -325,5 +327,5 @@ export function createReleaseWorkflow(host) {
     });
   }
 
-  return { prepareRelease, shipRelease, buildsWithHarness: true, archivesRecords: true, derivesVersion: true };
+  return { prepareRelease, shipRelease, buildsWithHarness: true, archivesRecords: true, ownsRecordArchive: true, derivesVersion: true };
 }
