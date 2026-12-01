@@ -34,7 +34,7 @@ export function describeReleaseFields({ releaseStages, hasPackageTargets = true 
         { id: 'bugFixes', label: '问题修复', type: 'list', required: false, itemFields: bilingualNoteItemFields },
       ] },
     { id: 'gates', label: '本次发布门禁', type: 'object', required: true,
-      help: 'e2e 与 semanticReview 须分别确认；semanticReview.enabled 为 false 时不要传 evidence 字段。',
+      help: '一次选择本次启用的检查，可选 E2E、语义审查、两项或均不启用。沿用已确认的选择，只询问尚未回答的部分。每个所选成员按同一答案填写 e2e.enabled 与 semanticReview.enabled，仅在启用语义审查时附上该成员的 evidence。',
       choices: [
         { id: 'e2e', label: '端到端验收（E2E）', type: 'object', required: true, fields: gateDecisionFields },
         { id: 'semanticReview', label: '语义审查', type: 'object', required: true, fields: [...gateDecisionFields,

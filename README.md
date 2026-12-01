@@ -6,5 +6,8 @@
 
 ```sh
 node scripts/harness.mjs load --select release.workflow
-node scripts/harness.mjs form release --root /path/to/workspace --project portal
+node scripts/harness.mjs form release --root /path/to/workspace
+node scripts/harness.mjs form release --root /path/to/workspace --project portal --project api
 ```
+
+第一条表单命令列出已登记成员供用户多选。已有选择时，像第二条命令那样为每个选定成员重复传入 `--project`。一次确认本批启用的 E2E 和语义审查后，逐成员准备请求，运行 `release --root <Workspace> --project <ID> --request <文件>` 取得该成员的预览摘要。
