@@ -17,13 +17,13 @@ const bilingualNoteItemFields = [
 
 export function describeReleaseFields({ releaseStages, hasPackageTargets = true }) {
   return [
-    { id: 'branch', label: '源码发布分支', type: 'string', required: true,
-      help: '须为干净的已提交源码分支，发布元数据与标签将绑定在此分支的提交上，且不能与 beta/release 渠道分支同名。' },
+    { id: 'branch', label: '源码发布分支', type: 'choice', options: ['main', 'master'], required: true,
+      help: '使用当前检出的 main 或 master，须已提交源码并保持工作区干净。' },
     { id: 'channel', label: '发布阶段', type: 'choice', options: releaseStages, required: true },
-    { id: 'targetBranch', label: '目标发布分支', type: 'string', required: false,
-      help: '可选，由开发人员决定将本次发布推送/落地的目标分支；省略时默认按渠道推导（Monorepo 为 <成员 ID>/<阶段>，单仓为 <阶段>）。非空远端禁止直接推送到 main/master。' },
+    { id: 'targetBranch', label: '目标发布分支', type: 'string', required: false, derived: true,
+      help: '由 channel 确定，显式填写时须与 channel 完全相同。Workspace 各成员共享同名渠道分支。' },
     { id: 'tag', label: '发布标签（tag）', type: 'string', required: false,
-      help: '可选，由开发人员决定如何打 tag，须为合法 Git 标签名且包含本次版本号；省略时默认按规范生成（<成员 ID>/v<版本>-<日期> 或 -beta.<日期>）。' },
+      help: '可选。自定义标签须是合法 Git 标签名，包含版本号，Monorepo 中须以该成员 ID 和斜杠开头。默认按版本、渠道和日期生成。' },
     { id: 'version', label: '项目实际版本', type: 'string', required: true,
       help: '使用 x.y.z（minor/patch 为 0..99），须先与项目配置及版本镜像对齐。' },
     { id: 'date', label: '发布日期', type: 'date', required: true, help: '使用 YYYY-MM-DD 格式。' },
@@ -50,13 +50,9 @@ export function describeReleaseFields({ releaseStages, hasPackageTargets = true 
 export async function parseReleaseRequest(input, { assertFields, readReleaseGates, releaseStages, verifyReleaseVersion }) {
   assertFields(input, describeReleaseFields({ releaseStages }).map(field => field.id), 'release');
   const { branch, channel, targetBranch, tag, date, notes, after } = input;
-  if (typeof branch !== 'string' || !branch || !releaseStages.includes(channel)) {
-    throw new Error('发布须指定 Git 分支和 release/beta 渠道');
-  }
-  if (releaseStages.includes(branch)) throw new Error('发布分支与渠道分支应使用不同名称');
-  if (targetBranch !== undefined && (typeof targetBranch !== 'string' || !targetBranch.trim() || targetBranch !== targetBranch.trim() || /[\s\u0000-\u001f\u007f]/u.test(targetBranch))) {
-    throw new Error('无效的目标发布分支 targetBranch');
-  }
+  if (!['main', 'master'].includes(branch)) throw new Error('发布来源必须是当前检出的 main 或 master 分支');
+  if (!releaseStages.includes(channel)) throw new Error('发布渠道必须是 test、beta 或 release');
+  if (targetBranch !== undefined && targetBranch !== channel) throw new Error('targetBranch 必须等于发布渠道 ' + channel);
   const version = await verifyReleaseVersion(input.version);
   if (tag !== undefined) {
     if (typeof tag !== 'string' || !tag.trim() || tag !== tag.trim() || /[\s\u0000-\u001f\u007f]/u.test(tag)) {

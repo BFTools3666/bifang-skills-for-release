@@ -9,10 +9,10 @@
   "capabilities": [
     {
       "id": "release.workflow",
-      "title": "候选发布、正式发布与交付",
+      "title": "测试、候选和正式渠道发布与交付",
       "phase": "deliver",
       "skill": ".agents/skills/bifang-release-workflow/SKILL.md",
-      "keywords": ["发布流程", "源码发布", "beta", "release", "ship", "双语更新日志", "制品交付"],
+      "keywords": ["发布流程", "源码发布", "工程记录归档", "test", "beta", "release", "ship", "双语更新日志", "制品交付", "统一构建", "构建产物", "制品归档"],
       "requires": ["git.release", "version.project", "workflow.forms", "workflow.stages"]
     }
   ]

@@ -1,6 +1,6 @@
 # 毕方发布流程 Skill
 
-`release.workflow` 为项目内置默认能力，由 Harness 中的开发人员调用并联动发布动作，决定代码提交的目标分支与打 tag 策略，维护双语更新日志，核对版本与项目快照，并按当次选择调用 Git 推送或交接运维执行平台打包。
+`release.workflow` 为项目内置默认能力，由 Harness 中的开发人员调用并联动发布动作，将干净的 `main` 或 `master` 发布到 `test`、`beta` 或 `release`，为所选成员生成工程记录归档、双语更新日志与标签，核对版本与项目快照，并按当次选择调用 Git 推送或交接运维通过 Harness `build` 构建所选目标。Harness 负责调用端命令、收集制品和执行已选制品 E2E，返回最终交付路径与清单。
 
 从同级 Harness 目录加载 [发布与交付 Skill](.agents/skills/bifang-release-workflow/SKILL.md)。
 

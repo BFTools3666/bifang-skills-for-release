@@ -1,11 +1,27 @@
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
-import { loadDocument, parseDocumentBytes, renderDocument, validateDocument } from './release-notes.mjs';
+import { createHash } from 'node:crypto';
+import { loadDocument, parseDocumentBytes, validateDocument } from './release-notes.mjs';
 
 const notesPath = 'release-notes.json';
 const contextPath = '.harness/release-context.json';
-const metadataPaths = [contextPath, notesPath];
+
+function projectPath(member, file) {
+  return member ? member.directory + '/' + file : file;
+}
+
+// Verify the blob at the tag as well as its checkout, including older autocrlf workspaces.
+function archiveMatches(driver, head, member, file, archive, sha256) {
+  const blob = driver.oid(head + ':' + projectPath(member, archive.path));
+  if (!blob || !fs.lstatSync(file, { throwIfNoEntry: false })?.isFile()) return false;
+  let bytes = fs.readFileSync(file);
+  if (sha256(bytes) !== archive.sha256) {
+    bytes = Buffer.from(bytes.toString('utf8').replaceAll('\r\n', '\n'));
+    if (sha256(bytes) !== archive.sha256) return false;
+  }
+  const hash = createHash(blob.length === 64 ? 'sha256' : 'sha1');
+  return hash.update('blob ' + bytes.length + '\0').update(bytes).digest('hex') === blob;
+}
 
 function optionalFile(root, relative, ordinaryPath) {
   const file = ordinaryPath(root, relative);
@@ -14,12 +30,13 @@ function optionalFile(root, relative, ordinaryPath) {
   return { file, before: entry ? fs.readFileSync(file) : null };
 }
 
-function replace(file, payload) {
+function replace(file, payload, exclusive = false) {
   const stage = fs.mkdtempSync(path.join(path.dirname(file), '.bifang-release-'));
   const candidate = path.join(stage, 'data');
   try {
     fs.writeFileSync(candidate, payload, { flag: 'wx' });
-    fs.renameSync(candidate, file);
+    if (exclusive) fs.linkSync(candidate, file);
+    else fs.renameSync(candidate, file);
   } finally {
     fs.rmSync(stage, { recursive: true, force: true });
   }
@@ -27,6 +44,7 @@ function replace(file, payload) {
 
 function saveMetadata(driver, edits, head, version, paths) {
   const written = [];
+  const directories = [];
   let staged = false;
   try {
     for (const edit of edits) {
@@ -34,7 +52,15 @@ function saveMetadata(driver, edits, head, version, paths) {
       if (current ? (!edit.before || !current.isFile() || !fs.readFileSync(edit.file).equals(edit.before)) : edit.before) {
         throw new Error('发布文件在准备后发生变化：' + edit.file);
       }
-      replace(edit.file, edit.payload);
+      const parent = path.dirname(edit.file);
+      const firstCreated = fs.mkdirSync(parent, { recursive: true });
+      if (firstCreated) {
+        for (let dir = parent; ; dir = path.dirname(dir)) {
+          directories.push(dir);
+          if (dir === firstCreated) break;
+        }
+      }
+      replace(edit.file, edit.payload, edit.exclusive);
       written.push(edit);
     }
     staged = true;
@@ -47,29 +73,12 @@ function saveMetadata(driver, edits, head, version, paths) {
       if (before) replace(file, before);
       else fs.unlinkSync(file);
     }
-    throw error;
-  }
-}
-
-function executePackage(root, route, stage, { ordinaryPath, spawnStage }) {
-  const directory = route.notesInputs ? fs.mkdtempSync(path.join(os.tmpdir(), 'bifang-release-notes-')) : null;
-  try {
-    const env = {};
-    if (directory) {
-      const notes = loadDocument(ordinaryPath(root, notesPath));
-      for (const [locale, key] of Object.entries(route.notesInputs)) {
-        const file = path.join(directory, locale + '.txt');
-        fs.writeFileSync(file, renderDocument(notes, locale), { flag: 'wx' });
-        env[key] = file;
+    for (const dir of directories) {
+      try { fs.rmdirSync(dir); } catch (cleanup) {
+        if (!['ENOENT', 'ENOTEMPTY', 'EEXIST'].includes(cleanup.code)) throw cleanup;
       }
     }
-    const result = spawnStage(route, route.cwd, stage, env, {
-      timeout: 30 * 60_000, maxBuffer: 24 * 1024 * 1024, encoding: 'utf8',
-    });
-    if (result.status !== 0) throw new Error('能力包打包失败：' + (result.error?.message ?? (result.stderr || result.stdout).slice(-6000)));
-    return result;
-  } finally {
-    if (directory) fs.rmSync(directory, { recursive: true, force: true });
+    throw error;
   }
 }
 
@@ -85,8 +94,8 @@ export function createReleaseWorkflow(host) {
   const {
     digest, jsonBytes, ordinaryPath, projectRoot, readJson, sha256,
     readLayer, releaseProject, releaseGit, projectFramework, verifyFramework, projectChecks, readProjectVersion,
-    readReleaseRequest, releaseStages, workspaceChannels, releaseGateConfiguration, releaseGateResults,
-    spawnStage, testProjectUnits, resolvePackageRoute, loadArtifactCollector,
+    readReleaseRequest, releaseStages, releaseGateConfiguration, releaseGateResults,
+    testProjectUnits, resolvePackageRoute, applyPackage, createReleaseRecordArchive,
   } = host;
 
   async function shippingRoute(catalog, root, state, { after, version, channel }) {
@@ -95,6 +104,7 @@ export function createReleaseWorkflow(host) {
       state.driver.remoteKnown(after.remote);
       return { action: 'push', remote: after.remote };
     }
+    if (typeof applyPackage !== 'function') throw new Error('请更新 Harness 以执行本次统一构建和产物收集');
     const { capability, target } = after;
     const { route, skill, form } = await resolvePackageRoute(catalog, root, state.plan,
       { capability, target, version, stage: channel });
@@ -102,33 +112,37 @@ export function createReleaseWorkflow(host) {
   }
 
   async function prepareRelease({ catalog, values }) {
+    if (typeof createReleaseRecordArchive !== 'function') throw new Error('请更新 Harness 以生成发布工程记录归档');
     const root = projectRoot(values.root);
     const state = releaseProject(catalog, root);
     const choice = await readReleaseRequest(values.request, state.plan, catalog);
-    if (state.workspace && workspaceChannels(state.workspace.manifest).includes(choice.branch)) {
-      throw new Error('发布分支与 Workspace 渠道分支应使用不同名称');
-    }
     const { layer, plan, member } = state;
-    const paths = member ? metadataPaths.map(file => member.directory + '/' + file) : metadataPaths;
     const driver = await releaseGit(state, root, choice.channel);
     const framework = projectFramework(root);
+    const versionPrefix = member ? member.id + '/v' : 'v';
+    const versionStem = versionPrefix + choice.version + '-';
+    const prefix = choice.channel === 'release' ? versionStem : versionStem + choice.channel + '.';
+    const tag = choice.tag ?? (prefix + choice.date.replaceAll('-', ''));
+    if (member && !tag.startsWith(member.id + '/')) throw new Error('Workspace 发布标签须使用成员前缀 ' + member.id + '/');
+    const channelRef = choice.channel;
+    driver.checkRefFormat('refs/heads/' + channelRef);
+    driver.checkRefFormat('refs/tags/' + tag);
+    const position = driver.inspect(choice.branch, tag);
+    if (typeof driver.releaseChannelHead !== 'function' || typeof driver.finishRelease !== 'function') {
+      throw new Error('请升级 git.release 能力以在本地快进渠道分支并绑定发布标签');
+    }
+    const previousChannel = driver.releaseChannelHead(channelRef, position.head);
     const checks = await projectChecks(root, plan, framework);
     const { version } = await readProjectVersion(root, plan, choice.channel);
     if (version !== choice.version) throw new Error('先更新项目版本和镜像，再发布');
-    const versionPrefix = member ? member.id + '/v' : 'v';
-    const betaPrefix = versionPrefix + choice.version + '-beta.';
-    const prefix = choice.channel === 'beta' ? betaPrefix : versionPrefix + choice.version + '-';
-    const tag = choice.tag ?? (prefix + choice.date.replaceAll('-', ''));
-    const channelRef = choice.targetBranch ?? (member ? member.id + '/' + choice.channel : choice.channel);
-    driver.checkRefFormat('refs/heads/' + channelRef);
-    driver.checkRefFormat('refs/tags/' + tag);
     if (choice.after.action === 'push') {
       driver.assertPushAllowed(choice.after.remote, channelRef);
     }
     const shipping = await shippingRoute(catalog, root, { ...state, driver }, choice);
-    const position = driver.inspect(choice.branch, tag);
     const alreadyUsed = choice.channel === 'release' && !choice.tag
-      ? driver.versionTags(choice.version, versionPrefix).filter(name => name !== tag && !name.startsWith(betaPrefix)) : [];
+      ? driver.versionTags(choice.version, versionPrefix).filter(name =>
+        name !== tag && !name.startsWith(versionStem + 'test.') && !name.startsWith(versionStem + 'beta.'))
+      : [];
     if (alreadyUsed.length) throw new Error('该版本已有发布标签：' + alreadyUsed.join('、'));
 
     const notes = optionalFile(root, notesPath, ordinaryPath);
@@ -138,21 +152,36 @@ export function createReleaseWorkflow(host) {
       entry.version !== choice.entry.version)].slice(0, 10) });
     const notesBytes = jsonBytes(document);
     parseDocumentBytes(notesBytes);
-    const body = { schemaVersion: 1, version: choice.version, date: choice.date, branch: choice.branch,
+    const body = { schemaVersion: 2, version: choice.version, date: choice.date, branch: choice.branch,
       channel: choice.channel, tag, selectionSha256: layer.sha256, notesSha256: sha256(notesBytes),
       gates: choice.gates, after: choice.after,
-      ...(member ? { project: member.id, channelRef } : choice.targetBranch ? { channelRef } : {}),
+      channelRef, ...(member ? { project: member.id } : {}),
       ...(framework.libraries.length ? { framework: framework.libraries } : {}) };
     const saved = context.before ? JSON.parse(context.before.toString('utf8')) : null;
-    const resuming = saved && position.parent === saved.sourceHead &&
-      digest({ ...body, sourceHead: position.parent }) === digest(saved) &&
-      JSON.stringify(driver.commitFiles(position.head).sort()) === JSON.stringify([...paths].sort());
+    const resuming = Boolean(saved?.recordsArchive && position.parent === saved.sourceHead &&
+      digest({ ...body, sourceHead: position.parent, channelBase: saved.channelBase, recordsArchive: saved.recordsArchive }) === digest(saved));
     if (position.tagged && (!resuming || position.tagged !== position.head)) throw new Error('同名标签已存在且与本次发布不匹配');
-    const release = { ...body, sourceHead: resuming ? position.parent : position.head };
+    const sourceHead = resuming ? position.parent : position.head;
+    const { bytes, ...recordsArchive } = createReleaseRecordArchive({ root, state, driver, sourceHead, release: body,
+      workspaceHead: resuming ? saved.recordsArchive.workspaceHead : undefined });
+    const archive = optionalFile(root, recordsArchive.path, ordinaryPath);
+    const paths = [contextPath, notesPath, recordsArchive.path].map(file => projectPath(member, file));
+    if (resuming) {
+      const changed = driver.commitFiles(position.head);
+      // Publishing the same version to another channel can leave release-notes.json byte-identical.
+      if (digest(recordsArchive) !== digest(saved.recordsArchive) || !changed.includes(paths[0]) ||
+          !changed.includes(paths[2]) || changed.some(file => !paths.includes(file)) ||
+          !archiveMatches(driver, position.head, member, archive.file, recordsArchive, sha256)) {
+        throw new Error('发布提交与工程记录归档不匹配');
+      }
+    } else if (archive.before) {
+      throw new Error('工程记录归档已存在，请核对标签与发布记录：' + recordsArchive.path);
+    }
+    const release = { ...body, sourceHead, channelBase: resuming ? saved.channelBase : previousChannel, recordsArchive };
     const config = releaseGateConfiguration(root, checks, release);
     const fingerprint = digest(release);
     const preview = { root, release, sha256: fingerprint, checks, shipping };
-    if (values.apply === undefined) return { status: position.tagged ? 'released' : 'preview', ...preview };
+    if (values.apply === undefined) return { status: position.tagged && previousChannel === position.head ? 'released' : 'preview', ...preview };
     if (values.apply !== fingerprint) throw new Error('发布预览摘要不匹配');
     return driver.withLock(() => {
       verifyFramework(root, release.framework);
@@ -163,25 +192,34 @@ export function createReleaseWorkflow(host) {
       if (JSON.stringify(now) !== JSON.stringify(position) || readLayer(root).sha256 !== layer.sha256) {
         throw new Error('源码或工程层在发布准备后发生变化');
       }
+      if (!resuming && Object.hasOwn(recordsArchive, 'workspaceHead')) {
+        const latest = createReleaseRecordArchive({ root, state, driver, sourceHead, release: body });
+        if (latest.workspaceHead !== recordsArchive.workspaceHead || latest.sha256 !== recordsArchive.sha256) {
+          throw new Error('Workspace 工程记录在发布准备后发生变化，请重新预览');
+        }
+      }
+      if (driver.releaseChannelHead(channelRef, now.head) !== previousChannel) throw new Error('本地发布渠道已变化，请重新预览');
       const head = resuming ? now.head : saveMetadata(driver, [
-        { ...notes, payload: notesBytes }, { ...context, payload: jsonBytes(release) },
+        { ...notes, payload: notesBytes }, { ...context, payload: jsonBytes(release) }, { ...archive, payload: bytes, exclusive: true },
       ], now.head, choice.version, paths);
       const committed = driver.inspect(choice.branch, tag);
       if (committed.head !== head || committed.parent !== release.sourceHead ||
+          !archiveMatches(driver, head, member, archive.file, recordsArchive, sha256) ||
           !fs.readFileSync(notes.file).equals(notesBytes) || !fs.readFileSync(context.file).equals(jsonBytes(release))) {
         throw new Error('发布元数据提交复核失败');
       }
-      driver.tag(tag, head);
+      driver.finishRelease(choice.branch, channelRef, tag, head, previousChannel);
       return { status: 'released', head, ...preview,
         ...(verification ? { verification } : {}),
         ...(shipping?.action === 'package' ? { nextRole: 'operations' } : {}) };
     });
   }
 
-  async function shipRelease({ catalog, values }) {
+  async function shipRelease({ catalog, values, packageOnly = false }) {
     const root = projectRoot(values.root);
     const release = readJson(ordinaryPath(root, contextPath));
-    if (!releaseStages.includes(release.channel)) throw new Error('发布上下文需要 beta 或 release 阶段');
+    if (packageOnly && release.after?.action !== 'package') throw new Error('build 需要已登记的 package 构建动作');
+    if (!releaseStages.includes(release.channel)) throw new Error('发布上下文需要 test、beta 或 release 阶段');
     const state = releaseProject(catalog, root);
     if (state.member && (release.project !== state.member.id || !release.channelRef || !release.tag)) {
       throw new Error('发布上下文与 Workspace 子项目不匹配');
@@ -194,9 +232,20 @@ export function createReleaseWorkflow(host) {
     const routes = await shippingRoute(catalog, root, { ...state, driver }, release);
     const { layer, plan } = state;
     const checkoutChannel = release.channelRef ?? (state.member ? state.member.id + '/' + release.channel : release.channel);
-    if (routes?.action === 'push') driver.assertPushAllowed(routes.remote, checkoutChannel);
+    if (routes?.action === 'push') {
+      if (!['main', 'master'].includes(release.branch) || checkoutChannel !== release.channel) {
+        throw new Error('发布推送必须从 main 或 master 到与渠道同名的分支');
+      }
+      driver.assertPushAllowed(routes.remote, checkoutChannel);
+    }
     const inspectSource = () => driver.inspectShip(release.branch, checkoutChannel, release.tag);
     const position = inspectSource();
+    const archive = release.recordsArchive;
+    if ((release.schemaVersion >= 2 || archive) &&
+        (!archive || typeof archive.path !== 'string' || !/^docs\/releases\/[a-zA-Z0-9._-]+\.md$/u.test(archive.path) ||
+         !archiveMatches(driver, position.head, state.member, ordinaryPath(root, archive.path), archive, sha256))) {
+      throw new Error('无法复核发布标签中的工程记录归档');
+    }
     if (!routes || position.tagged !== position.head || position.parent !== release.sourceHead ||
         release.selectionSha256 !== layer.sha256 || release.version !== (await readProjectVersion(root, plan, release.channel)).version ||
         sha256(fs.readFileSync(ordinaryPath(root, notesPath))) !== release.notesSha256) {
@@ -205,12 +254,14 @@ export function createReleaseWorkflow(host) {
     const checks = await projectChecks(root, plan, framework);
     const config = releaseGateConfiguration(root, checks, release);
     const preview = { releaseHead: position.head, tag: release.tag, stage: release.channel, route: routes,
+      ...(archive ? { recordsArchive: archive } : {}),
       gates: release.gates ?? null, ...(release.framework ? { framework: release.framework } : {}) };
     const expected = digest(preview);
     if (values.apply === undefined) return { status: 'preview', sha256: expected, ...preview };
     if (values.apply !== expected) throw new Error('交付预览摘要不匹配');
-    const collectArtifacts = routes.action === 'package'
-      ? await loadArtifactCollector(catalog, routes.capability) : undefined;
+    if (routes.action === 'package') {
+      return applyPackage({ catalog, root, release, preview, checks, config, driver });
+    }
     return driver.withLock(async () => {
       const verifySource = () => {
         const now = inspectSource();
@@ -220,28 +271,13 @@ export function createReleaseWorkflow(host) {
       verifySource();
       const unit = testProjectUnits(root, checks, config);
       verifySource();
-      if (routes.action === 'push') {
-        const verification = releaseGateResults(root, config, release, unit);
-        verifySource();
-        return { status: 'refs-verified', ...preview, verification,
-          refs: driver.publish(routes.remote, release.branch, release.channelRef ?? release.channel, release.tag,
-            position.head, { includeBranch: !state.member }) };
-      }
-      const { stdout, stderr } = executePackage(root, routes, release.channel, { ordinaryPath, spawnStage });
+      const verification = releaseGateResults(root, config, release, unit);
       verifySource();
-      const artifact = routes.artifact ?? routes.output;
-      const artifacts = collectArtifacts
-        ? await collectArtifacts({ route: routes, stdout, stderr })
-        : routes.artifacts ?? (typeof artifact === 'string' ? [artifact] : []);
-      if (!Array.isArray(artifacts) || artifacts.some(file => typeof file !== 'string' || !file)) {
-        throw new Error(routes.capability + ' 返回了无效的制品路径');
-      }
-      const verification = releaseGateResults(root, config, release, unit, artifacts);
-      verifySource();
-      const output = (stdout + stderr).trim().slice(-8000);
-      return { status: 'package-command-completed', ...preview, output, artifacts, verification, nextRole: 'operations' };
+      return { status: 'refs-verified', ...preview, verification,
+        refs: driver.publish(routes.remote, release.branch, release.channelRef ?? release.channel, release.tag,
+          position.head, { includeBranch: false }) };
     });
   }
 
-  return { prepareRelease, shipRelease };
+  return { prepareRelease, shipRelease, buildsWithHarness: true, archivesRecords: true };
 }
