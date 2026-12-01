@@ -35,6 +35,8 @@ function replace(file, payload, exclusive = false) {
   const candidate = path.join(stage, 'data');
   try {
     fs.writeFileSync(candidate, payload, { flag: 'wx' });
+    const existing = fs.lstatSync(file, { throwIfNoEntry: false });
+    if (existing?.isFile()) fs.chmodSync(candidate, existing.mode & 0o777);
     if (exclusive) fs.linkSync(candidate, file);
     else fs.renameSync(candidate, file);
   } finally {
@@ -42,7 +44,7 @@ function replace(file, payload, exclusive = false) {
   }
 }
 
-function saveMetadata(driver, edits, head, version, paths) {
+async function saveMetadata(driver, edits, head, version, paths, verify) {
   const written = [];
   const directories = [];
   let staged = false;
@@ -62,6 +64,10 @@ function saveMetadata(driver, edits, head, version, paths) {
       }
       replace(edit.file, edit.payload, edit.exclusive);
       written.push(edit);
+    }
+    await verify();
+    if (driver.oid('HEAD') !== head || edits.some(({ file, payload }) => !fs.readFileSync(file).equals(payload))) {
+      throw new Error('源码或待发布文件在门禁执行后发生变化');
     }
     staged = true;
     return driver.commit(paths, 'chore(release): 发布 v' + version);
@@ -94,7 +100,7 @@ export function createReleaseWorkflow(host) {
   const {
     digest, jsonBytes, ordinaryPath, projectRoot, readJson, sha256,
     readLayer, releaseProject, releaseGit, projectFramework, verifyFramework, projectChecks, readProjectVersion,
-    readReleaseRequest, releaseStages, releaseGateConfiguration, releaseGateResults,
+    readReleaseRequest, readNextVersion, planVersionEdits, releaseStages, releaseGateConfiguration, releaseGateResults,
     testProjectUnits, resolvePackageRoute, applyPackage, createReleaseRecordArchive,
   } = host;
 
@@ -115,10 +121,41 @@ export function createReleaseWorkflow(host) {
     if (typeof createReleaseRecordArchive !== 'function') throw new Error('请更新 Harness 以生成发布工程记录归档');
     const root = projectRoot(values.root);
     const state = releaseProject(catalog, root);
-    const choice = await readReleaseRequest(values.request, state.plan, catalog);
+    if (typeof readNextVersion !== 'function' || typeof planVersionEdits !== 'function') {
+      throw new Error('请更新 Harness 以按已合入的需求计算发布版本');
+    }
+    if (!values.request) throw new Error('需要 --request <发布 JSON>');
+    const input = readJson(values.request);
+    if (!['main', 'master'].includes(input.branch)) throw new Error('发布来源必须是当前检出的 main 或 master 分支');
+    if (!releaseStages.includes(input.channel)) throw new Error('发布渠道必须是 test、beta 或 release');
     const { layer, plan, member } = state;
-    const driver = await releaseGit(state, root, choice.channel);
-    const framework = projectFramework(root);
+    const initialFramework = projectFramework(root);
+    const driver = await releaseGit(state, root, input.channel);
+    const initial = driver.inspectBranch(input.branch);
+    const context = optionalFile(root, contextPath, ordinaryPath);
+    const saved = context.before ? JSON.parse(context.before.toString('utf8')) : null;
+    // Retry the same release from its original source, even if only the metadata commit succeeded.
+    const retry = Boolean(saved?.versionPlan && saved.recordsArchive && driver.oid('HEAD^') === saved.sourceHead &&
+      saved.branch === input.branch && saved.channel === input.channel && saved.date === input.date &&
+      (input.tag === undefined || input.tag === saved.tag));
+    const sourceHead = retry ? saved.sourceHead : initial.head;
+    const versionPlan = await readNextVersion(root, plan, input.channel, sourceHead);
+    const choice = await readReleaseRequest(input, plan, catalog,
+      { defaultVersion: versionPlan.expectedVersion, unchanged: versionPlan.action === 'unchanged' });
+    if (versionPlan.action === 'unchanged') {
+      if (values.apply !== undefined) throw new Error('本次版本无变化，发布预览已失效');
+      return { root, status: 'unchanged', versionPlan, sourceHead };
+    }
+    const { version } = await readProjectVersion(root, plan, choice.channel);
+    const edits = version === choice.version ? [] : await planVersionEdits(root, plan, choice.channel, version, choice.version);
+    const repositoryRoot = state.workspace?.root ?? root;
+    const versionDigest = bytes => sha256(Buffer.from(bytes.toString('utf8').replaceAll('\r\n', '\n')));
+    const versionFiles = retry ? saved.versionFiles : edits.map(({ file, payload }) => {
+      const relative = path.relative(repositoryRoot, file).split(path.sep).join('/');
+      ordinaryPath(repositoryRoot, relative);
+      return { path: relative, sha256: versionDigest(payload) };
+    });
+    const framework = edits.length ? projectFramework(root, edits) : initialFramework;
     const versionPrefix = member ? member.id + '/v' : 'v';
     const versionStem = versionPrefix + choice.version + '-';
     const prefix = choice.channel === 'release' ? versionStem : versionStem + choice.channel + '.';
@@ -128,13 +165,12 @@ export function createReleaseWorkflow(host) {
     driver.checkRefFormat('refs/heads/' + channelRef);
     driver.checkRefFormat('refs/tags/' + tag);
     const position = driver.inspect(choice.branch, tag);
+    if (position.head !== initial.head) throw new Error('源码在版本计算后发生变化，请重新预览');
     if (typeof driver.releaseChannelHead !== 'function' || typeof driver.finishRelease !== 'function') {
       throw new Error('请升级 git.release 能力以在本地快进渠道分支并绑定发布标签');
     }
     const previousChannel = driver.releaseChannelHead(channelRef, position.head);
     const checks = await projectChecks(root, plan, framework);
-    const { version } = await readProjectVersion(root, plan, choice.channel);
-    if (version !== choice.version) throw new Error('先更新项目版本和镜像，再发布');
     if (choice.after.action === 'push') {
       driver.assertPushAllowed(choice.after.remote, channelRef);
     }
@@ -146,7 +182,6 @@ export function createReleaseWorkflow(host) {
     if (alreadyUsed.length) throw new Error('该版本已有发布标签：' + alreadyUsed.join('、'));
 
     const notes = optionalFile(root, notesPath, ordinaryPath);
-    const context = optionalFile(root, contextPath, ordinaryPath);
     const previous = notes.before ? loadDocument(notes.file).releases : [];
     const document = validateDocument({ schemaVersion: 2, releases: [choice.entry, ...previous.filter(entry =>
       entry.version !== choice.entry.version)].slice(0, 10) });
@@ -154,23 +189,24 @@ export function createReleaseWorkflow(host) {
     parseDocumentBytes(notesBytes);
     const body = { schemaVersion: 2, version: choice.version, date: choice.date, branch: choice.branch,
       channel: choice.channel, tag, selectionSha256: layer.sha256, notesSha256: sha256(notesBytes),
-      gates: choice.gates, after: choice.after,
+      gates: choice.gates, after: choice.after, versionPlan, versionFiles,
       channelRef, ...(member ? { project: member.id } : {}),
       ...(framework.libraries.length ? { framework: framework.libraries } : {}) };
-    const saved = context.before ? JSON.parse(context.before.toString('utf8')) : null;
-    const resuming = Boolean(saved?.recordsArchive && position.parent === saved.sourceHead &&
-      digest({ ...body, sourceHead: position.parent, channelBase: saved.channelBase, recordsArchive: saved.recordsArchive }) === digest(saved));
-    if (position.tagged && (!resuming || position.tagged !== position.head)) throw new Error('同名标签已存在且与本次发布不匹配');
-    const sourceHead = resuming ? position.parent : position.head;
+    const resuming = retry && digest({ ...body, sourceHead, channelBase: saved.channelBase, recordsArchive: saved.recordsArchive }) === digest(saved);
+    if ((retry && !resuming) || (position.tagged && (!resuming || position.tagged !== position.head))) {
+      throw new Error('同名标签或发布提交已存在且与本次发布不匹配');
+    }
     const { bytes, ...recordsArchive } = createReleaseRecordArchive({ root, state, driver, sourceHead, release: body,
       workspaceHead: resuming ? saved.recordsArchive.workspaceHead : undefined });
     const archive = optionalFile(root, recordsArchive.path, ordinaryPath);
-    const paths = [contextPath, notesPath, recordsArchive.path].map(file => projectPath(member, file));
+    const paths = [contextPath, notesPath, recordsArchive.path].map(file => projectPath(member, file)).concat(versionFiles.map(item => item.path));
     if (resuming) {
       const changed = driver.commitFiles(position.head);
       // Publishing the same version to another channel can leave release-notes.json byte-identical.
       if (digest(recordsArchive) !== digest(saved.recordsArchive) || !changed.includes(paths[0]) ||
           !changed.includes(paths[2]) || changed.some(file => !paths.includes(file)) ||
+          versionFiles.some(item => !changed.includes(item.path) ||
+            versionDigest(fs.readFileSync(ordinaryPath(repositoryRoot, item.path))) !== item.sha256) ||
           !archiveMatches(driver, position.head, member, archive.file, recordsArchive, sha256)) {
         throw new Error('发布提交与工程记录归档不匹配');
       }
@@ -180,14 +216,14 @@ export function createReleaseWorkflow(host) {
     const release = { ...body, sourceHead, channelBase: resuming ? saved.channelBase : previousChannel, recordsArchive };
     const config = releaseGateConfiguration(root, checks, release);
     const fingerprint = digest(release);
-    const preview = { root, release, sha256: fingerprint, checks, shipping };
+    const preview = { root, release, versionPlan, sha256: fingerprint, checks, shipping };
     if (values.apply === undefined) return { status: position.tagged && previousChannel === position.head ? 'released' : 'preview', ...preview };
     if (values.apply !== fingerprint) throw new Error('发布预览摘要不匹配');
-    return driver.withLock(() => {
-      verifyFramework(root, release.framework);
-      const verification = choice.after.action === 'none'
-        ? releaseGateResults(root, config, release, testProjectUnits(root, checks, config)) : undefined;
-      verifyFramework(root, release.framework);
+    return driver.withLock(async () => {
+      verifyFramework(root, initialFramework.libraries);
+      if (digest(await readNextVersion(root, plan, choice.channel, sourceHead)) !== digest(versionPlan)) {
+        throw new Error('版本基准已变化，请重新预览');
+      }
       const now = driver.inspect(choice.branch, tag);
       if (JSON.stringify(now) !== JSON.stringify(position) || readLayer(root).sha256 !== layer.sha256) {
         throw new Error('源码或工程层在发布准备后发生变化');
@@ -199,9 +235,19 @@ export function createReleaseWorkflow(host) {
         }
       }
       if (driver.releaseChannelHead(channelRef, now.head) !== previousChannel) throw new Error('本地发布渠道已变化，请重新预览');
-      const head = resuming ? now.head : saveMetadata(driver, [
-        { ...notes, payload: notesBytes }, { ...context, payload: jsonBytes(release) }, { ...archive, payload: bytes, exclusive: true },
-      ], now.head, choice.version, paths);
+      let verification;
+      const verifyPreparedVersion = async () => {
+        verifyFramework(root, release.framework);
+        if ((await readProjectVersion(root, plan, choice.channel)).version !== choice.version) {
+          throw new Error('项目版本或镜像与本次发布不匹配');
+        }
+        if (choice.after.action === 'none') verification = releaseGateResults(root, config, release, testProjectUnits(root, checks, config));
+        verifyFramework(root, release.framework);
+      };
+      if (resuming) await verifyPreparedVersion();
+      const head = resuming ? now.head : await saveMetadata(driver, [
+        ...edits, { ...notes, payload: notesBytes }, { ...context, payload: jsonBytes(release) }, { ...archive, payload: bytes, exclusive: true },
+      ], now.head, choice.version, paths, verifyPreparedVersion);
       const committed = driver.inspect(choice.branch, tag);
       if (committed.head !== head || committed.parent !== release.sourceHead ||
           !archiveMatches(driver, head, member, archive.file, recordsArchive, sha256) ||
@@ -279,5 +325,5 @@ export function createReleaseWorkflow(host) {
     });
   }
 
-  return { prepareRelease, shipRelease, buildsWithHarness: true, archivesRecords: true };
+  return { prepareRelease, shipRelease, buildsWithHarness: true, archivesRecords: true, derivesVersion: true };
 }

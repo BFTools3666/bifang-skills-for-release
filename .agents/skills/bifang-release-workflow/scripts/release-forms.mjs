@@ -24,8 +24,8 @@ export function describeReleaseFields({ releaseStages, hasPackageTargets = true 
       help: '由 channel 确定，显式填写时须与 channel 完全相同。Workspace 各成员共享同名渠道分支。' },
     { id: 'tag', label: '发布标签（tag）', type: 'string', required: false,
       help: '可选。自定义标签须是合法 Git 标签名，包含版本号，Monorepo 中须以该成员 ID 和斜杠开头。默认按版本、渠道和日期生成。' },
-    { id: 'version', label: '项目实际版本', type: 'string', required: true,
-      help: '使用 x.y.z（minor/patch 为 0..99），须先与项目配置及版本镜像对齐。' },
+    { id: 'version', label: '发布版本', type: 'string', required: false, derived: true,
+      help: '按上一版本以来的需求分类自动计算，显式填写时须与计算结果一致。' },
     { id: 'date', label: '发布日期', type: 'date', required: true, help: '使用 YYYY-MM-DD 格式。' },
     { id: 'notes', label: '双语更新日志', type: 'object', required: true,
       help: 'featureOptimizations 与 bugFixes 合计至少 1 条、各自最多 10 条，每条包含 zh-CN 与 en-US。',
@@ -47,13 +47,16 @@ export function describeReleaseFields({ releaseStages, hasPackageTargets = true 
   ];
 }
 
-export async function parseReleaseRequest(input, { assertFields, readReleaseGates, releaseStages, verifyReleaseVersion }) {
+export async function parseReleaseRequest(input, { assertFields, readReleaseGates, releaseStages, verifyReleaseVersion, defaultVersion, unchanged }) {
   assertFields(input, describeReleaseFields({ releaseStages }).map(field => field.id), 'release');
   const { branch, channel, targetBranch, tag, date, notes, after } = input;
   if (!['main', 'master'].includes(branch)) throw new Error('发布来源必须是当前检出的 main 或 master 分支');
   if (!releaseStages.includes(channel)) throw new Error('发布渠道必须是 test、beta 或 release');
   if (targetBranch !== undefined && targetBranch !== channel) throw new Error('targetBranch 必须等于发布渠道 ' + channel);
-  const version = await verifyReleaseVersion(input.version);
+  const version = await verifyReleaseVersion(input.version === undefined ? defaultVersion : input.version);
+  if (defaultVersion !== undefined && version !== defaultVersion) {
+    throw new Error('按已合入的需求计算，本次版本应为 ' + defaultVersion + '；请先更新项目版本请求');
+  }
   if (tag !== undefined) {
     if (typeof tag !== 'string' || !tag.trim() || tag !== tag.trim() || /[\s\u0000-\u001f\u007f]/u.test(tag)) {
       throw new Error('无效的发布标签 tag');
@@ -62,6 +65,7 @@ export async function parseReleaseRequest(input, { assertFields, readReleaseGate
       throw new Error('自定义发布标签 tag 须包含本次版本号 ' + version);
     }
   }
+  if (unchanged) return { branch, channel, targetBranch, tag, version, date };
   assertFields(notes, ['featureOptimizations', 'bugFixes'], 'notes');
   const entry = validateReleaseEntry({
     releaseDate: date, version, featureOptimizations: notes.featureOptimizations ?? [], bugFixes: notes.bugFixes ?? [],

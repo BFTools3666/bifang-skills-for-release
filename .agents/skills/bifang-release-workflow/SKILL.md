@@ -7,12 +7,13 @@ description: 内置发布流程能力，由开发人员调用并联动发布动�
 
 本能力为项目内置默认能力，由 Harness 中的**开发人员（`developer`）**调用，在已合并的主分支上为所选成员生成发布归档并打标签。
 
-1. 从 Workspace 根运行 `form release`。用户已指定成员时，每个成员传一个 `--project <ID>`；用户明确选择全部时传入全部成员。范围未指定时，先用表单展示已有成员，等用户一次多选。用一个问题让用户选择本次启用哪些检查（E2E、语义审查、两项或均不启用），已有答案直接沿用，只收集尚未回答的选择。把这次选择写入每个所选成员的发布请求，启用语义审查的成员各自提供匹配其源码提交的证据。逐成员用 `version --stage <test|beta|release> --expect <x.y.z>` 核对实际产品版本。
+1. 从 Workspace 根运行 `form release`。用户已指定成员时，每个成员传一个 `--project <ID>`；用户明确选择全部时传入全部成员。范围未指定时，先用表单展示已有成员，等用户一次多选。用一个问题让用户选择本次启用哪些检查（E2E、语义审查、两项或均不启用），已有答案直接沿用，只收集尚未回答的选择。把这次选择写入每个所选成员的发布请求，启用语义审查的成员各自提供匹配其源码提交的证据。逐成员运行 `version --stage <test|beta|release> --next` 查看基准标签、成员差异与预期版本。只有重构时本次结束，`release` 返回 `unchanged`。首发使用实际配置中的版本。
 2. 开发人员结合本次发布动作（`none` / `push` / `package`）在发布请求中明确：
    - **源码发布分支（`branch`）**：当前实际检出的 `main` 或 `master`，源码须已提交且工作区干净。
    - **目标发布分支（`targetBranch`，可选）**：随 `channel` 确定，只能是 `test`、`beta` 或 `release`。显式填写时须与渠道相同。Workspace 各成员共用这三个分支。
+   - **产品版本（`version`，可选）** 省略时由已合入的需求计算。有 feature 时 minor 加一且 patch 归零，无 feature 且有 fixed 时 patch 加一。多个同类需求只推进一次。
    - **标签策略（`tag`，可选）**：决定本次如何打 tag（须合法且包含版本号，Monorepo 自定义标签也须以本成员的 `<成员 ID>/` 开头；省略时默认按规范生成 `<成员 ID>/v<版本>-<日期>`、`-test.<日期>` 或 `-beta.<日期>`）。
-3. 逐成员编写双语更新日志，在干净的源码分支上用 `release --root <Workspace> --project <ID> --request <发布.json>` 预览。核对该成员的源码提交、版本、标签、日志、共享库和后续动作，再用同一请求追加 `--apply <该成员的摘要>`。预览的 `release.recordsArchive` 给出归档路径、条数和 SHA-256。应用后在成员的 `docs/releases/` 生成一份包含本成员 Work Plan、ADR 和 ChangeLog 的完整 Markdown 快照。日志、归档与上下文进入同一提交，其父提交是 `sourceHead`。渠道分支和本次标签同时指向该发布提交。同一分支上前一成员发布后，下一成员以当时的源码提交重新预览；开启语义审查时核对该成员证据的 `sourceHead`、文件 SHA-256 和审查摘要。
+3. 逐成员编写双语更新日志，在干净的源码分支上用 `release --root <Workspace> --project <ID> --request <发布.json>` 预览。核对该成员的源码提交、计算结果（`versionPlan`）、将同步的版本文件（`release.versionFiles`）、标签、日志、共享库和后续动作，再用同一请求追加 `--apply <该成员的摘要>`。预览的 `release.recordsArchive` 给出归档路径、条数和 SHA-256。应用后在成员的 `docs/releases/` 生成一份包含本成员 Work Plan、ADR 和 ChangeLog 的完整 Markdown 快照。版本配置、镜像、日志、归档与上下文进入同一提交，其父提交是 `sourceHead`。渠道分支和本次标签同时指向该发布提交。同一分支上前一成员发布后，下一成员以当时的源码提交重新预览；开启语义审查时核对该成员证据的 `sourceHead`、文件 SHA-256 和审查摘要。
 4. 发布后动作联动：
    - `after.action === "none"`：在打标签前完成单元测试和已选门禁；
    - `after.action === "push"`：由开发人员用 `ship` 预览和应用，将目标发布分支与标签推送到已确认远端并复读引用；
