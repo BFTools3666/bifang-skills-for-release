@@ -17,3 +17,5 @@ description: 将最新远端主分支提交打标签并同步到所选 test、be
 用 `form package` 读取目标，把工作区切换到指定标签的提交，运行 `build --root <Workspace> --project <ID> --tag <标签> --stage <渠道> --capability <打包能力 ID> --target <目标>`。需要制品 E2E 时加 `--e2e`，应用时复用参数和预览摘要。完成后交付返回的 `artifacts` 和 `manifest`。历史标签已有发布上下文时，也可按原有记录使用 `build` 或 `ship` 恢复交付。
 
 需要内置更新日志的制品使用标签中的 `release-notes.json`。先在工作分支用更新日志脚本维护双语内容，通过 PR 合入后再发布。维护入口见 [发布编排](scripts/release-workflow.mjs)、[发布表单](scripts/release-forms.mjs) 和 [双语更新日志](scripts/release-notes.mjs)。旧版归档的文件结构见 [工程记录归档](scripts/release-records.mjs)。
+
+涉及面向用户的更新分发时，使用项目各端的更新 Skill，交接本次制品身份、实际签名和验收结果。按分发范围及本次授权执行项目的更新入口。 [应用更新与整包升级](https://github.com/BFTools3666/bifang-harness/blob/main/WORKFLOWS.md#应用更新与整包升级)
