@@ -7,6 +7,8 @@ description: 将最新远端主分支提交打标签并同步到所选 test、be
 
 开发人员（`developer`）调用 `release.workflow` 将远端 `main` 或 `master` 的最新提交打标签并发布到所选渠道分支。源码版本取自该提交。版本文件、更新日志和工程记录随普通代码变更通过 PR 合入。
 
+提交发布请求前，按 [Version Skill](https://github.com/BFTools3666/bifang-skills-for-version/blob/main/.agents/skills/bifang-workflow-version/SKILL.md#同步外部版本与构建号) 核对远端主分支的外部版本和构建号。发布新版本时，两项须随同一个 PR 合入。外部版本 `x.y.z` 任意一段变化，构建号须为上一个已发布构建号加 `1`。跨渠道推广同一源码时沿用其外部版本和构建号。
+
 1. 从 Workspace 根运行 `form release`。已有成员选择时为每个成员传 `--project <ID>`。需要确认适用的源码 E2E 和语义审查时，同一次询问收集，复用用户已给出的答案。只执行单元测试时可省略 `gates`。开启语义审查的成员分别提供证据，`sourceHead` 使用本次发布对应的远端源码提交。需要构建制品的 E2E 在单独打包时执行。
 2. 每个所选成员准备发布请求。必填 `channel` 为 `test`、`beta` 或 `release`。默认使用 `origin` 或唯一已配置的远端，并从中识别 `main` 或 `master`。用户已指定来源时填写 `remote` 和 `branch`。默认标签形如 `v1.2.3-20261202`、`v1.2.3-test.20261202` 或 `v1.2.3-beta.20261202`，Workspace 标签加成员 ID 前缀。可用 `date` 固定日期。默认标签已指向其他提交时，指定一个包含实际源码版本的有效 Git 标签作为 `tag`。
 3. 运行 `release --root <Workspace> --project <ID> --request <发布.json>` 取得预览。核对远端、主分支提交和渠道，使用同一请求追加 `--apply <摘要>`。应用时从干净的工作区同步本地主分支，读取该源码的版本，执行单元测试和已选检查。成功时同步并复读本地和远端的渠道分支及标签。渠道、标签和已检查的主分支提交指向同一个 SHA。远端主分支在检查期间更新时，按最新提交重新预览。
