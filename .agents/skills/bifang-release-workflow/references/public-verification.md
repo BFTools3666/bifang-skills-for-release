@@ -1,6 +1,6 @@
 # 服务端随包公开验证材料
 
-更新服务从文件读取公开验证材料时，在实际构建服务的成员目录提交 `update-verification.json`，用 `publicKeys` 数组列出 `update-verification/` 下各普通文件的相对路径。例如 `{"publicKeys":["update-verification/issuer.pem"]}`。Go 使用打包入口所在的 Go 成员根，Rust 使用服务二进制的 `Cargo.toml` 所在目录（独立 Rust Server 项目通常是 `server/`，不是项目根）。PEM 文件与声明都要提交到用于构建的 Git 提交中。缺省声明或空数组适用于无随包公开验证文件的服务。
+更新服务从文件读取公开验证材料时，在实际构建服务的成员目录提交 `update-verification.json`，用 `publicKeys` 数组列出 `update-verification/` 下各普通文件的相对路径。例如 `{"publicKeys":["update-verification/issuer.pem"]}`。以当前服务打包指南指定的二进制项目目录为准。PEM 文件与声明都要提交到用于构建的 Git 提交中。缺省声明或空数组适用于无随包公开验证文件的服务。
 
 每个 PEM 文件仅存一个可解析的 `PUBLIC KEY`、`RSA PUBLIC KEY` 或 `CERTIFICATE`。使用项目受信来源导出的公钥或公有证书。服务协议使用原始或 Base64 编码公钥时，可从同一个已确认的公开身份导出 SPKI PEM 并在运行时按协议转换。带私钥的 PEM、编码格式无法区分公钥和私钥的文件、符号链接和目录均不符合此声明。运行服务需要的清单签名私钥按项目实际配置由部署系统单独注入。
 
