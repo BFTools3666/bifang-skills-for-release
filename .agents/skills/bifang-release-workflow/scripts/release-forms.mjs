@@ -40,16 +40,8 @@ export function describeReleaseFields({ releaseStages }) {
 }
 
 export async function parseReleaseRequest(input, { assertFields, readReleaseGates, releaseStages, verifyReleaseVersion, defaultVersion }) {
-  assertFields(input, [...describeReleaseFields({ releaseStages }).map(field => field.id), 'after', 'notes'], 'release');
-  const { branch, channel, targetBranch, tag, after } = input;
-  if (after !== undefined) {
-    if (after?.action === 'package') throw new Error('请移除 after，并在源码发布成功后单独请求 build，指定标签和打包目标');
-    if (after?.action !== 'push') throw new Error('release 会同步远端，请移除旧版 after 字段');
-    assertFields(after, ['action', 'remote'], 'after');
-    if (typeof after.remote !== 'string' || !after.remote.trim()) throw new Error('旧版 after.push 须提供 remote');
-    if (input.remote !== undefined && input.remote !== after.remote) throw new Error('remote 与旧版 after.remote 不一致');
-  }
-  const remote = input.remote === undefined ? after?.remote : input.remote;
+  assertFields(input, [...describeReleaseFields({ releaseStages }).map(field => field.id), 'notes'], 'release');
+  const { branch, channel, targetBranch, tag, remote } = input;
   if (remote !== undefined && (typeof remote !== 'string' || !remote.trim() || remote !== remote.trim())) {
     throw new Error('remote 须为已配置的 Git 远端名');
   }
