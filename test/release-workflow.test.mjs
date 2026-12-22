@@ -25,11 +25,10 @@ test('release needs only a channel and keeps package selection outside its form 
   assert.equal(choice.branch, undefined);
   assert.match(choice.date, /^\d{4}-\d{2}-\d{2}$/u);
   assert.deepEqual(choice.gates, { e2e: { enabled: false }, semanticReview: { enabled: false } });
-  await assert.rejects(parse({ ...request, after: { action: 'package' } }), /单独请求 build/u);
-  await assert.rejects(parse({ ...request, after: { action: 'none' } }), /同步远端/u);
+  await assert.rejects(parse({ ...request, after: { action: 'push', remote: 'upstream' } }), /after/u);
   await assert.rejects(parse({ ...request, version: '0.9.0' }, { defaultVersion: '1.0.0' }), /源码版本 1\.0\.0/u);
   await assert.rejects(parse({ ...request, date: '2026-02-30' }), /YYYY-MM-DD/u);
-  assert.equal((await parse({ ...request, after: { action: 'push', remote: 'upstream' } })).remote, 'upstream');
+  assert.equal((await parse({ ...request, remote: 'upstream' })).remote, 'upstream');
 });
 
 function harness({ checkout = 'local', fail } = {}) {
